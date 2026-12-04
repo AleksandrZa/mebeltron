@@ -44,4 +44,84 @@ $('#upload-form').addEventListener('submit',e=>{e.preventDefault();busy(e.curren
 $('#login-form').addEventListener('submit',e=>{e.preventDefault();busy(e.currentTarget,async()=>{const result=await api('login',{method:'POST',body:formValues(e.currentTarget)});csrf=result.csrf;$('#login-form').reset();await start();});});
 $('#logout').addEventListener('click',async()=>{if(dirty&&!confirm('Выйти без сохранения изменений?'))return;try{dirty=false;if(mode==='chatgpt'){location.href='/signout-with-chatgpt?return_to=%2Fadmin';return;}await api('logout',{method:'POST'});location.reload();}catch(e){notice(e.message,true);}});
 async function start(){try{const session=await api('session');mode=session.mode;csrf=session.csrf||'';$('#chatgpt-login').hidden=mode!=='chatgpt';$('#login-form').hidden=mode==='chatgpt';if(!session.authenticated){$('#login').hidden=false;notice('');return;}$('#account').textContent=session.name||'Редактор сайта';await load();$('#login').hidden=true;$('#workspace').hidden=false;notice('');}catch(e){notice(e.message,true);}}
+const pages = {
+ 'index.html':'Главная', 'approach.html':'Наш подход', 'works.html':'Наши работы',
+ 'about.html':'О нас', shared:'Шапка, подвал и окно связи'
+};
+let pageCatalog;
+const pageForm = $('#texts-form');
+const pageEditor = document.createElement('section');
+pageEditor.className = 'card';
+pageEditor.innerHTML = '<h2>Остальное содержимое страниц</h2><p>Выберите страницу, раскройте нужный блок и сохраните изменения. Фото можно выбрать из раздела «Фотографии».</p><form id="page-form"><label>Страница<select id="page-picker"></select></label><div id="page-fields"></div><button class="primary" type="submit">Сохранить страницу</button></form>';
+pageForm.after(pageEditor);
+const pagePicker = $('#page-picker');
+for (const [value,label] of Object.entries(pages)) pagePicker.add(new Option(label,value));
+let currentPage = pagePicker.value;
+function renderPageEditor(){
+ const groups = new Map(), fields = $('#page-fields');
+ fields.replaceChildren();
+ for (const field of pageCatalog[currentPage] || []) {
+  if (!groups.has(field.block)) {
+   const details = document.createElement('details');
+   details.style.margin = '18px 0';
+   const summary = document.createElement('summary');
+   summary.textContent = field.block;
+   details.append(summary);
+   groups.set(field.block,details);
+   fields.append(details);
+  }
+  const label = document.createElement('label');
+  const caption = {image:'Фотография',cover:'Фото для превью ссылки',alt:'Описание фото',url:'Адрес ссылки',description:'Описание для поиска и ссылок'}[field.type];
+  label.textContent = caption || field.value.slice(0,100);
+  let control;
+  if (['image','cover'].includes(field.type)) {
+   control = document.createElement('select');
+   control.add(new Option('Фото из шаблона',field.value));
+   const preview = document.createElement('img');
+   preview.alt = ''; preview.loading = 'lazy'; preview.width = 144;
+   preview.style.cssText = 'display:block;margin-top:8px;max-height:100px;object-fit:contain;object-position:left';
+   for (const photo of state.photos.filter(p=>!p.deleted)) {
+    if(photo.src !== field.value) control.add(new Option(photo.title+' · '+photo.id,photo.src));
+   }
+   preview.src = field.current;
+   control.addEventListener('change',()=>preview.src=control.value);
+   label.append(control,preview);
+  } else {
+   control = document.createElement(field.value.length>85?'textarea':'input');
+   control.maxLength = 5000;
+   if(control.tagName==='TEXTAREA') control.rows=3;
+   label.append(control);
+  }
+  control.name = field.key;
+  control.value = field.current;
+  if (control.tagName==='SELECT' && !control.value) control.value=field.value;
+  control.dataset.saved = control.value;
+  groups.get(field.block).append(label);
+ }
+}
+async function loadPageEditor(){
+ try { pageCatalog=await api('pages');renderPageEditor(); }
+ catch(e){notice(e.message,true);}
+}
+document.querySelector('[data-tab="texts"]').addEventListener('click',()=>{
+ if (!$('#texts').hidden && !dirty) loadPageEditor();
+});
+pagePicker.addEventListener('change',()=>{
+ if (dirty&&!confirm('Перейти без сохранения изменений?')) {pagePicker.value=currentPage;return;}
+ dirty=false; fields(pageForm,state.settings); currentPage=pagePicker.value; renderPageEditor();
+});
+$('#page-form').addEventListener('input',()=>dirty=true);
+$('#page-form').addEventListener('submit',event=>{
+ event.preventDefault();
+ busy(event.currentTarget,async()=>{
+  const changes = {};
+  for (const control of $('#page-fields').querySelectorAll('[data-saved]')) {
+   if (control.value!==control.dataset.saved) changes[control.name]=control.value;
+  }
+  if (!Object.keys(changes).length) {notice('На странице нет изменений.');return;}
+  notice('Сохраняем страницу…');
+  state=await api('pages',{method:'PATCH',body:{page:currentPage,revision:state.revision,values:changes}});
+  dirty=false;await loadPageEditor();notice('Страница сохранена.');
+ });
+});
 start();

@@ -1,5 +1,6 @@
 <?php
 declare(strict_types=1);
+require_once __DIR__.'/page-editor.php';
 const ROOT = __DIR__;
 const BASE_URL = 'https://mebeltronkrd.ru';
 const CATEGORIES = ['kitchen','living','storage','details'];
@@ -30,7 +31,13 @@ function api(): never {
  if($path==='login'&&$method==='POST'){csrf_check();$body=input();$name=string_field($body['username']??null,80);$password=string_field($body['password']??null,200);rate_login($name);$hash=config()[$name]['hash']??'$2y$10$uWJWI6tBa3wn4M3WgoHKR.OIZ1GMvZSxZKYnKtfRRdS4oL6R0zVe6';if(!password_verify($password,$hash))fail(401,'Неверный логин или пароль.');rate_login($name,true);session_regenerate_id(true);$_SESSION['user']=$name;$_SESSION['expires']=time()+28800;$_SESSION['csrf']=bin2hex(random_bytes(32));reply(['csrf'=>$_SESSION['csrf']]);}
  if(!authorized())fail(401,'Войдите в панель управления.');
  if($path==='content'&&$method==='GET')reply(read_state());
+ if($path==='pages'&&$method==='GET')reply(editor_catalog(read_state()));
  csrf_check();
+ if($path==='pages'&&$method==='PATCH'){
+  $body=input();$page=$body['page']??'';
+  if(!is_string($page)||!isset(EDITOR_PAGES[$page])||!is_int($body['revision']??null)||!is_array($body['values']??null))fail(400,'Некорректный запрос.');
+  reply(mutate(fn($state)=>save_page_fields($state,$page,$body['values']),$body['revision']));
+ }
  if($path==='logout'&&$method==='POST'){$_SESSION=[];session_destroy();reply(['ok'=>true]);}
  if($path==='settings'&&$method==='PATCH'){$b=input();if(!is_array($b['settings']??null)||!is_int($b['revision']??null))fail(400,'Некорректный запрос.');reply(mutate(function($s)use($b){$s['settings']=valid_settings($b['settings'],$s['settings']);return $s;},$b['revision']));}
  if(preg_match('~^photos/([A-Za-z0-9_-]+)$~',$path,$m)&&$method==='PATCH'){$b=input();if(!is_int($b['revision']??null))fail(400,'Не указана версия.');reply(mutate(function($s)use($b,$m){foreach($s['photos'] as &$p){if($p['id']!==$m[1])continue;if(isset($b['title']))$p['title']=string_field($b['title'],160);if(isset($b['category'])){if(!in_array($b['category'],CATEGORIES,true))fail(422,'Неверный раздел.');$p['category']=$b['category'];}foreach(['featured','deleted'] as $k)if(array_key_exists($k,$b)){if(!is_bool($b[$k]))fail(422,'Неверное значение.');$p[$k]=$b[$k];}return $s;}fail(404,'Фотография не найдена.');},$b['revision']));}
@@ -50,7 +57,9 @@ function api(): never {
 function e(string $s): string{return htmlspecialchars($s,ENT_QUOTES|ENT_SUBSTITUTE,'UTF-8');}
 function card(array $p): string {return '<a class="gallery-card" href="'.e($p['src']).'" aria-label="Открыть фотографию: '.e($p['title']).'"><span class="gallery-image"><img src="'.e($p['thumb']).'" alt="'.e($p['title']).' — работа Мебельтрон" loading="lazy" width="800" height="1000"><span class="gallery-expand" aria-hidden="true">↗</span></span></a>';}
 function render_page(string $name): string {
- $s=read_state();$v=$s['settings'];$source=file_get_contents(ROOT.'/.cms/templates/'.$name);$dom=new DOMDocument();libxml_use_internal_errors(true);$dom->loadHTML('<?xml encoding="utf-8" ?>'.$source,LIBXML_HTML_NODEFDTD);$dom->encoding='UTF-8';$xp=new DOMXPath($dom);
+ $s=read_state();$v=$s['settings'];$dom=template_document($name);
+ apply_page_fields($dom,$name,$s);
+ $xp=new DOMXPath($dom);
  $set=function($query,$text)use($xp,$dom){foreach($xp->query($query) as $n){while($n->firstChild)$n->removeChild($n->firstChild);$n->appendChild($dom->createTextNode($text));}};
  $phone=preg_replace('/[^\d+]/','',$v['phone']);$wa=preg_replace('/\D/','',$v['whatsapp']);
  foreach($xp->query('//a[starts-with(@href,"tel:")]') as $n){$n->setAttribute('href','tel:'.$phone);if(!str_contains($n->getAttribute('class'),'button')){while($n->firstChild)$n->removeChild($n->firstChild);$n->appendChild($dom->createTextNode($v['phone']));if(str_contains($n->getAttribute('class'),'header-phone')){$small=$dom->createElement('small');$small->appendChild($dom->createTextNode($v['hours']));$n->appendChild($small);}}}
